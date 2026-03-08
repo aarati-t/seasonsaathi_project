@@ -1,0 +1,17 @@
+{
+  "farmer_id": "demo-farmer-001",
+  "crop": "soybean",
+  "irrigation": "rain-fed",
+  "machinery": "manual-cultivator",
+  "water_source": "rain-fed",
+  "village": "Dahanu Cluster",
+  "farm_size_acres": 2,
+  "observations": "Last season waterlogging on one side of field",
+  "question": "Should I apply lime?",
+  "language": "en",
+  "soil_report_uploaded": true,
+  "extracted_params": [
+    {"icon": "🧪", "label": "pH 6.2 — Slightly acidic"},
+    {"icon": "🌱", "label": "Nitrogen: Low"}
+  ]
+}
