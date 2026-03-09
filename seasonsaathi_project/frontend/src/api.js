@@ -2,8 +2,8 @@ const API_TIMEOUT_MS = 300000; // 5 minutes
 
 export async function postAnalysis(payload, file) {
 
-  const baseUrl = import.meta.env.VITE_API_URL || "http://localhost:8000";
-  //const baseUrl = "https://wcfqnnps4ck7dig2y3uesktoh40tkdre.lambda-url.eu-north-1.on.aws";
+  //const baseUrl = import.meta.env.VITE_API_URL || "http://localhost:8000";
+  const baseUrl = "https://wcfqnnps4ck7dig2y3uesktoh40tkdre.lambda-url.eu-north-1.on.aws";
   const formData = new FormData();
 
   Object.keys(payload).forEach((key) => {

@@ -1,5 +1,8 @@
-from typing import Dict
+import time
+from decimal import Decimal
 
+from typing import Dict
+import boto3
 from db import datastore
 from fallback import fallback_explanation
 from llm import generate_explanation
@@ -27,14 +30,51 @@ class CircuitBreaker:
 
 circuit_breaker = CircuitBreaker()
 
+# ── NEW: Decision Logger ─────────────────────────────────────────────────────
+
+def log_decision(payload: Dict, result: Dict) -> None:
+    """
+    Logs every decision to SeasonSaathiDecisionLog DynamoDB table.
+
+    Purpose:
+      - ESG audit trail: every ACT/WAIT/AVOID logged with timestamp
+      - Carbon credit pipeline: WAIT on chemical = avoided emission
+      - Confidence trend: bedrock vs rule_fallback ratio over time
+      - Future ML training data: village+crop+signal+outcome dataset
+
+    Non-blocking: any failure is swallowed — never affects API response.
+    Async-safe: called at end of analyze_request before return.
+    """
+    try:
+        ddb = boto3.resource("dynamodb", region_name="eu-north-1")
+        table = ddb.Table("SeasonSaathiDecisionLog")
+        table.put_item(Item={
+            "village_crop":       f"{payload.get('village', 'unknown')}#{payload.get('crop', 'unknown')}",
+            "timestamp":          str(time.time()),
+            "farmer_id":          payload.get("farmer_id", "anonymous"),
+            "signal":             result["signal"],
+            "risk_score":         Decimal(str(result["risk_score"])),
+            "confidence":         result["confidence"],
+            "explanation_source": result["explanation_source"],
+            "soil_source":        result.get("soil_source", "unknown"),
+            "question":           payload.get("question", ""),
+            "irrigation":         payload.get("irrigation", "unknown"),
+            "machinery":          payload.get("machinery", "unknown"),
+        })
+        print(f"✅ DecisionLog saved: {payload.get('village')} → {result['signal']} ({result['confidence']})")
+    except Exception as e:
+        # Never let logging break the main response
+        print(f"⚠️ DecisionLog skipped (non-blocking): {str(e)}")
+
 
 def analyze_request(payload: Dict) -> Dict:
+    metrics.put_metric('TotalRequests', 1)
     request_id, duplicate = datastore.check_and_record_request(payload)
     risk_score, confidence, signal, reason, cause_chain, peers, peer_insight, options, plain_hi = score_decision(payload)
     machine_note = machine_advisor(payload, datastore.get_weather(payload.get('village')))
 
     soil = None
-
+    soil_source = "unknown"
     # 1️⃣ Try OCR soil report
     if payload.get("soil_report_path"):
         try:
@@ -43,10 +83,15 @@ def analyze_request(payload: Dict) -> Dict:
             print("OCR result:", soil_result)
             soil = soil_result["soil_data"]["soil_type"]
             soil_source = "ocr"
+            if soil_result["soil_data"].get("ph"):
+                payload["soil_ph"] = soil_result["soil_data"]["ph"]
+                payload["soil_nitrogen"] = soil_result["soil_data"].get("nitrogen")
+                print(f"OCR enriched payload: ph={payload['soil_ph']}, N={payload['soil_nitrogen']}")
         except Exception as e:
             print("OCR skipped:", e)
             soil = None
-    soil_source = "unknown"
+            
+    
     # 2️⃣ Try payload value
     if not soil:
         soil = payload.get("soil")
@@ -98,7 +143,7 @@ def analyze_request(payload: Dict) -> Dict:
             circuit_breaker.record_success()
             metrics.put_metric('BedrockSuccess', 1)
             print("✅ BEDROCK SUCCESS:", plain_reason[:60])
-        except Exception:
+        except Exception as e:
             print("❌ BEDROCK FAILED:", str(e))
             circuit_breaker.record_failure()
             metrics.put_metric('BedrockFallbackUsed', 1)
@@ -109,7 +154,7 @@ def analyze_request(payload: Dict) -> Dict:
         plain_reason_hi = response['plain_reason_hi']
         explanation_source = response['explanation_source']
 
-    return {
+    result = {
         'request_id': request_id,
         'duplicate_request': duplicate,
         'confidence': confidence,
@@ -126,3 +171,8 @@ def analyze_request(payload: Dict) -> Dict:
         'soil_source': soil_source,
         'resolved_soil': soil,
     }
+
+    log_decision(payload, result)                                # ← NEW: last line before return
+
+    return result
+    

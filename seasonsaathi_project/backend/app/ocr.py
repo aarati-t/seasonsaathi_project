@@ -1,114 +1,52 @@
 import boto3
-import re
-import uuid
+import base64
+import json
 
-AWS_REGION = "eu-west-1"
-S3_BUCKET = "bharat-aat-s3-ocr"
+def extract_soil_data(image_path: str) -> dict:
+    with open(image_path, "rb") as f:
+        image_bytes = base64.b64encode(f.read()).decode("utf-8")
 
-textract = boto3.client("textract", region_name=AWS_REGION)
-s3 = boto3.client("s3", region_name=AWS_REGION)
+    bedrock = boto3.client("bedrock-runtime", region_name="eu-north-1")
 
-
-# -------------------------
-# OCR ENTRY FUNCTION
-# -------------------------
-
-def extract_soil_data(file_path):
-
-    if file_path.lower().endswith(".pdf"):
-        text = textract_pdf(file_path)
-    else:
-        text = textract_image(file_path)
-
-    soil_data = parse_soil_report(text)
-
-    return {
-        "raw_text": text,
-        "soil_data": soil_data
-    }
-
-
-# -------------------------
-# IMAGE OCR
-# -------------------------
-
-def textract_image(file_path):
-
-    with open(file_path, "rb") as f:
-        img = f.read()
-
-    response = textract.detect_document_text(
-        Document={"Bytes": img}
-    )
-
-    lines = []
-
-    for block in response["Blocks"]:
-        if block["BlockType"] == "LINE":
-            lines.append(block["Text"])
-
-    return "\n".join(lines)
-
-
-# -------------------------
-# PDF OCR (via S3)
-# -------------------------
-
-def textract_pdf(file_path):
-
-    key = f"soil_reports/{uuid.uuid4()}.pdf"
-
-    s3.upload_file(file_path, S3_BUCKET, key)
-
-    response = textract.detect_document_text(
-        Document={
-            "S3Object": {
-                "Bucket": S3_BUCKET,
-                "Name": key
+    body = json.dumps({
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "image": {
+                            "format": "png",
+                            "source": {
+                                "bytes": image_bytes
+                            }
+                        }
+                    },
+                    {
+                        "text": """Extract soil data from this soil report image.
+Return ONLY valid JSON, no markdown:
+{
+  "soil_type": "clay | loamy | sandy | unknown",
+  "ph": 6.2,
+  "nitrogen": "Low | Medium | High",
+  "phosphorus": "Low | Medium | High",
+  "potassium": "Low | Medium | High"
+}"""
+                    }
+                ]
             }
-        }
+        ],
+        "inferenceConfig": {"maxTokens": 200, "temperature": 0.1}
+    })
+
+    response = bedrock.invoke_model(
+        modelId="eu.amazon.nova-lite-v1:0",
+        body=body,
+        accept="application/json",
+        contentType="application/json"
     )
 
-    lines = []
+    text = json.loads(response["body"].read())["output"]["message"]["content"][0]["text"]
+    text = text.replace("```json", "").replace("```", "").strip()
+    data = json.loads(text)
 
-    for block in response["Blocks"]:
-        if block["BlockType"] == "LINE":
-            lines.append(block["Text"])
-
-    return "\n".join(lines)
-
-
-# -------------------------
-# SIMPLE SOIL PARSER (~20 lines)
-# -------------------------
-
-def parse_soil_report(text):
-
-    text = text.lower()
-
-    def find_value(pattern):
-        match = re.search(pattern, text)
-        return float(match.group(1)) if match else None
-
-    ph = find_value(r"ph\s*[:\-]?\s*([0-9.]+)")
-    nitrogen = find_value(r"nitrogen\s*[:\-]?\s*([0-9.]+)")
-    phosphorus = find_value(r"phosphorus\s*[:\-]?\s*([0-9.]+)")
-    potassium = find_value(r"potassium\s*[:\-]?\s*([0-9.]+)")
-
-    soil_type = "unknown"
-
-    if ph:
-        if ph < 6:
-            soil_type = "acidic"
-        elif ph > 7.5:
-            soil_type = "alkaline"
-        else:
-            soil_type = "neutral"
-
-    return {
-        "soil_type": soil_type,
-        "ph": ph,
-        "nitrogen": nitrogen,
-        "phosphorus": phosphorus,
-        "potassium": potassium
-    }
+    return {"soil_data": data}

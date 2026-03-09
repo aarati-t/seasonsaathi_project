@@ -80,7 +80,7 @@ export default function App() {
   };
 
   const runDemo = () => {
-    setSoilFile({ name: 'soil_report_sample.jpg' });
+    setSoilFile(null);
     setSoilParams(demoParams);
     setForm({
       farmer_id: 'demo-farmer-001',
